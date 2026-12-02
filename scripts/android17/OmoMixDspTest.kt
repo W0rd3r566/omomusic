@@ -87,6 +87,67 @@ class OmoMixDspTest {
         assertEquals(0.0, OmoMixDsp.fade(44_099.0, 44_100L, 44_100), 0.0)
     }
 
+    @Test fun rendersActualStereoWavWithCorrectDurationAndNoClipping() {
+        val a = File.createTempFile("omo-render-a-", ".pcm")
+        val b = File.createTempFile("omo-render-b-", ".pcm")
+        val output = File.createTempFile("omo-render-", ".wav")
+        try {
+            // Different sample rates and opposite polarities: output is (25k - 15k) / 2.
+            fun writeMono(file: File, rate: Int, amplitude: Int) {
+                file.outputStream().buffered().use { out ->
+                    repeat(rate) {
+                        out.write(amplitude and 255)
+                        out.write((amplitude shr 8) and 255)
+                    }
+                }
+            }
+            writeMono(a, 44_100, 25_000)
+            writeMono(b, 48_000, -15_000)
+            OmoMixDsp.renderDecoded(
+                a, 44_100, 1, b, 48_000, 1, output,
+                gainA = 1.0, gainB = 1.0, offsetSecondsB = 0.0, speedB = 1.0
+            )
+            assertEquals(44L + 44_100L * 4, output.length())
+            java.io.RandomAccessFile(output, "r").use { wav ->
+                val h = ByteArray(44)
+                wav.readFully(h)
+                assertEquals(44_100L, le(h, 24, 4))
+                assertEquals(2L, le(h, 22, 2))
+                assertEquals(16L, le(h, 34, 2))
+                assertEquals(44_100L * 4, le(h, 40, 4))
+                // Past the 20ms fades, both mono inputs must occupy both channels.
+                wav.seek(44 + 1500L * 4)
+                val left = (wav.readUnsignedByte() or (wav.readUnsignedByte() shl 8)).toShort().toInt()
+                val right = (wav.readUnsignedByte() or (wav.readUnsignedByte() shl 8)).toShort().toInt()
+                assertEquals(5000, left, 1)
+                assertEquals(5000, right, 1)
+                wav.seek(44L)
+                assertEquals(0, wav.readUnsignedByte())
+                assertEquals(0, wav.readUnsignedByte())
+            }
+        } finally {
+            a.delete(); b.delete(); output.delete()
+        }
+    }
+
+    @Test fun cancellationDeletesPartialOutput() {
+        val a = pulseTrack(120, durationSeconds = 3)
+        val b = pulseTrack(120, durationSeconds = 3)
+        val out = File.createTempFile("omo-cancel-", ".wav")
+        try {
+            try {
+                OmoMixDsp.renderDecoded(
+                    a, 44_100, 1, b, 44_100, 1, out,
+                    0.5, 0.5, 0.0, 1.0
+                ) { throw java.util.concurrent.CancellationException("cancelled") }
+                fail("Expected cancellation")
+            } catch (_: java.util.concurrent.CancellationException) { }
+            assertFalse(out.exists())
+        } finally {
+            a.delete(); b.delete(); out.delete()
+        }
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun invalidRiffSizeRejected() {
         OmoMixDsp.waveHeader(2_000_000_000L)
