@@ -26,8 +26,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import java.io.File
-import java.io.OutputStream
-import java.io.RandomAccessFile
 import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -37,7 +35,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 private object LocalMix {
@@ -130,36 +127,6 @@ private object LocalMix {
         }
     }
 
-    class Reader(private val pcm: Pcm) : java.io.Closeable {
-        private val file = RandomAccessFile(pcm.file, "r")
-        private val cache = ByteArray(16384)
-        private var start = -1L
-        private var count = 0
-        private val frames = pcm.frames
-        private fun sample(frame: Long, ch: Int): Double {
-            if (frame !in 0 until frames) return 0.0
-            val p = (frame * pcm.channels + minOf(ch, pcm.channels - 1)) * 2
-            if (p < start || p + 1 >= start + count) {
-                start = p / cache.size * cache.size
-                file.seek(start)
-                count = minOf(cache.size.toLong(), file.length() - start).toInt()
-                file.readFully(cache, 0, count)
-            }
-            val i = (p - start).toInt()
-            return ((cache[i].toInt() and 255) or (cache[i+1].toInt() shl 8)).toShort().toDouble()
-        }
-        fun at(frame: Double, ch: Int): Double {
-            if (frame < 0 || frame >= frames) return 0.0
-            val i = frame.toLong()
-            val f = frame - i
-            return sample(i, ch) * (1 - f) + sample(i+1, ch) * f
-        }
-        override fun close() = file.close()
-    }
-
-    private fun OutputStream.le(n: Long, bytes: Int) {
-        repeat(bytes) { write((n ushr (8*it)).toInt() and 255) }
-    }
     /** Both workflows stream decoded PCM from temporary files and clean up on cancellation. */
     suspend fun render(ctx: Context, a: Uri, b: Uri, dest: File,
                        ga: Float, gb: Float, delay: Float, speed: Float,
@@ -222,34 +189,12 @@ private object LocalMix {
     private suspend fun renderPcm(pa: Pcm, pb: Pcm, dest: File,
                                   gainA: Double, gainB: Double,
                                   delaySeconds: Double, speedB: Double) {
-        val shift = delaySeconds * RATE
-        val frames = ceil(maxOf(
-            pa.frames.toDouble() * RATE / pa.rate,
-            shift + pb.frames.toDouble() * RATE / pb.rate / speedB
-        )).toLong()
-        require(frames in 1..(LIMIT * RATE * 2)) { "Mix duration is outside limit" }
-        Reader(pa).use { ra ->
-            Reader(pb).use { rb ->
-                dest.outputStream().buffered(65536).use { out ->
-                    out.write(OmoMixDsp.waveHeader(frames, RATE, 2))
-                    for (i in 0 until frames) {
-                        if (i % 4096L == 0L) currentCoroutineContext().ensureActive()
-                        val x = i.toDouble() * pa.rate / RATE
-                        val y = (i - shift) * pb.rate / RATE * speedB
-                        val fadeA = OmoMixDsp.fade(x, pa.frames, pa.rate)
-                        val fadeB = OmoMixDsp.fade(y, pb.frames, pb.rate)
-                        for (ch in 0..1) {
-                            val v = OmoMixDsp.safeSample(
-                                ra.at(x, ch) * fadeA,
-                                rb.at(y, ch) * fadeB,
-                                gainA, gainB
-                            )
-                            out.le(v.toLong(), 2)
-                        }
-                    }
-                }
-            }
-        }
+        val cancellationContext = currentCoroutineContext()
+        OmoMixDsp.renderDecoded(
+            pa.file, pa.rate, pa.channels,
+            pb.file, pb.rate, pb.channels,
+            dest, gainA, gainB, delaySeconds, speedB
+        ) { cancellationContext.ensureActive() }
     }
 
 }
