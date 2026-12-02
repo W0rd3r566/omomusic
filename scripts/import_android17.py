@@ -99,6 +99,9 @@ def main():
         new_hero.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / "scripts/android17/OmoHero.kt", new_hero)
         shutil.copy2(ROOT / "scripts/android17/OmoVideo.kt", new_hero.parent / "OmoVideo.kt")
+        shutil.copy2(ROOT / "scripts/android17/OmoMixActivity.kt", new_hero.parent / "OmoMixActivity.kt")
+        replace(manifest, "</application>",
+                '    <activity android:name="com.dd3boh.outertune.ui.omo.OmoMixActivity" android:exported="false" />\n    </application>')
         player = DEST / ui_root / "player/Player.kt"
         replace(player, "import com.dd3boh.outertune.playback.PlayerConnection\n",
                 "import com.dd3boh.outertune.playback.PlayerConnection\n"
