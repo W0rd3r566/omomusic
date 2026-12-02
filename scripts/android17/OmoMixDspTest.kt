@@ -39,6 +39,25 @@ class OmoMixDspTest {
         } finally { file.delete() }
     }
 
+    @Test fun stereoAntiphaseSignalsStillHaveDetectableBeats() {
+        val file = File.createTempFile("omo-stereo-beat-", ".pcm")
+        try {
+            val rate = 44_100
+            file.outputStream().buffered().use { out ->
+                repeat(rate * 6) { i ->
+                    val pulse = if (i % (rate / 2) < rate / 250) 21_000 else 0
+                    for (signed in intArrayOf(pulse, -pulse)) {
+                        out.write(signed and 255)
+                        out.write((signed shr 8) and 255)
+                    }
+                }
+            }
+            val result = OmoMixDsp.estimateBeats(file, 44_100, 2)
+            assertNotNull(result)
+            assertEquals(120.0, result!!.bpm, 2.0)
+        } finally { file.delete() }
+    }
+
     @Test fun silenceDoesNotFabricateBeatGrid() {
         val file = File.createTempFile("omo-silence-", ".pcm")
         try {
