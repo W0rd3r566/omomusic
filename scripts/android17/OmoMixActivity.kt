@@ -158,9 +158,43 @@ private object LocalMix {
     private fun OutputStream.le(n: Long, bytes: Int) {
         repeat(bytes) { write((n ushr (8*it)).toInt() and 255) }
     }
-    suspend fun render(ctx: Context, a: Uri, b: Uri, dest: File, ga: Float, gb: Float, delay: Float, speed: Float, stage: (String) -> Unit) {
+    /** Both workflows stream decoded PCM from temporary files and clean up on cancellation. */
+    suspend fun render(ctx: Context, a: Uri, b: Uri, dest: File,
+                       ga: Float, gb: Float, delay: Float, speed: Float,
+                       stage: (String) -> Unit) {
         require(ga in 0f..1f && gb in 0f..1f && delay in -10f..10f && speed in 0.75f..1.25f)
-        require(ctx.cacheDir.usableSpace > 512L*1024*1024) { "At least 512 MB free space required" }
+        process(ctx, a, b, dest, stage) { pa, pb ->
+            stage("3/3")
+            renderPcm(pa, pb, dest, ga.toDouble(), gb.toDouble(), delay.toDouble(), speed.toDouble())
+        }
+    }
+
+    /** Detect beats, align beat phase and conservative levels, then render the result. */
+    suspend fun renderAuto(ctx: Context, a: Uri, b: Uri, dest: File,
+                           stage: (String) -> Unit): OmoMixDsp.AutoSettings {
+        return process(ctx, a, b, dest, stage) { pa, pb ->
+            stage("Analyzing beats")
+            currentCoroutineContext().ensureActive()
+            val gridA = OmoMixDsp.estimateBeats(pa.file, pa.rate, pa.channels)
+                ?: error("No reliable beat grid in track A. Use manual mixing.")
+            currentCoroutineContext().ensureActive()
+            val gridB = OmoMixDsp.estimateBeats(pb.file, pb.rate, pb.channels)
+                ?: error("No reliable beat grid in track B. Use manual mixing.")
+            val settings = OmoMixDsp.autoSettings(gridA, gridB)
+                ?: error("Tempos are outside the safe ±25% range. Use manual mixing.")
+            stage("Mixing beats: ${gridA.bpm.roundToInt()} + ${gridB.bpm.roundToInt()} BPM")
+            renderPcm(pa, pb, dest, settings.volumeA, settings.volumeB,
+                      settings.offsetSecondsB, settings.speedB)
+            settings
+        }
+    }
+
+    private suspend fun <T> process(ctx: Context, a: Uri, b: Uri, dest: File,
+                                    stage: (String) -> Unit,
+                                    mix: suspend (Pcm, Pcm) -> T): T {
+        require(ctx.cacheDir.usableSpace > 512L * 1024 * 1024) {
+            "At least 512 MB of free space required for decoded audio"
+        }
         val tmp = mutableListOf<File>()
         var success = false
         try {
@@ -168,36 +202,53 @@ private object LocalMix {
             val pa = decode(ctx, a, File.createTempFile("omo-a-", ".pcm", ctx.cacheDir).also { tmp.add(it) })
             stage("2/3")
             val pb = decode(ctx, b, File.createTempFile("omo-b-", ".pcm", ctx.cacheDir).also { tmp.add(it) })
-            stage("3/3")
-            val shift = delay.toDouble() * RATE
-            val frames = ceil(maxOf(pa.frames.toDouble()*RATE/pa.rate, shift + pb.frames.toDouble()*RATE/pb.rate/speed)).toLong()
-            require(frames in 1..(LIMIT*RATE*2))
-            val headroom = maxOf(1f, ga+gb)
-            Reader(pa).use { ra -> Reader(pb).use { rb ->
-                dest.outputStream().buffered(65536).use { out ->
-                    val size = frames*4
-                    out.write("RIFF".toByteArray(Charsets.US_ASCII)); out.le(36+size,4)
-                    out.write("WAVEfmt ".toByteArray(Charsets.US_ASCII)); out.le(16,4)
-                    out.le(1,2); out.le(2,2); out.le(RATE.toLong(),4); out.le(RATE*4L,4)
-                    out.le(4,2); out.le(16,2)
-                    out.write("data".toByteArray(Charsets.US_ASCII)); out.le(size,4)
-                    for (i in 0 until frames) {
-                        if (i%4096L == 0L) currentCoroutineContext().ensureActive()
-                        val x = i.toDouble()*pa.rate/RATE
-                        val y = (i-shift)*pb.rate/RATE*speed
-                        for (ch in 0..1) {
-                            val v = ((ra.at(x,ch)*ga + rb.at(y,ch)*gb)/headroom).roundToInt().coerceIn(-32768,32767)
-                            out.le(v.toLong(),2)
-                        }
-                    }
-                }
-            } }
+            currentCoroutineContext().ensureActive()
+            val result = mix(pa, pb)
             success = true
+            return result
         } finally {
             tmp.forEach { it.delete() }
             if (!success) dest.delete()
         }
     }
+
+    /**
+     * PCM16 stereo WAV export: strict 44-byte header, source-edge fades and
+     * independent conservative peak-safe gains. Reads are buffered, no full-track arrays.
+     */
+    private suspend fun renderPcm(pa: Pcm, pb: Pcm, dest: File,
+                                  gainA: Double, gainB: Double,
+                                  delaySeconds: Double, speedB: Double) {
+        val shift = delaySeconds * RATE
+        val frames = ceil(maxOf(
+            pa.frames.toDouble() * RATE / pa.rate,
+            shift + pb.frames.toDouble() * RATE / pb.rate / speedB
+        )).toLong()
+        require(frames in 1..(LIMIT * RATE * 2)) { "Mix duration is outside limit" }
+        Reader(pa).use { ra ->
+            Reader(pb).use { rb ->
+                dest.outputStream().buffered(65536).use { out ->
+                    out.write(OmoMixDsp.waveHeader(frames, RATE, 2))
+                    for (i in 0 until frames) {
+                        if (i % 4096L == 0L) currentCoroutineContext().ensureActive()
+                        val x = i.toDouble() * pa.rate / RATE
+                        val y = (i - shift) * pb.rate / RATE * speedB
+                        val fadeA = OmoMixDsp.fade(x, pa.frames, pa.rate)
+                        val fadeB = OmoMixDsp.fade(y, pb.frames, pb.rate)
+                        for (ch in 0..1) {
+                            val v = OmoMixDsp.safeSample(
+                                ra.at(x, ch) * fadeA,
+                                rb.at(y, ch) * fadeB,
+                                gainA, gainB
+                            )
+                            out.le(v.toLong(), 2)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
 }
 
 class OmoMixActivity : ComponentActivity() {
