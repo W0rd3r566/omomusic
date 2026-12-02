@@ -31,6 +31,7 @@ import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -311,32 +312,39 @@ class OmoMixActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun Studio() {
-        var a by remember { mutableStateOf<Uri?>(null) }
-        var b by remember { mutableStateOf<Uri?>(null) }
-        var nameA by remember { mutableStateOf("") }
-        var nameB by remember { mutableStateOf("") }
-        var ga by remember { mutableFloatStateOf(0.8f) }
-        var gb by remember { mutableFloatStateOf(0.8f) }
-        var delay by remember { mutableFloatStateOf(0f) }
-        var speed by remember { mutableFloatStateOf(1f) }
+        var a by rememberSaveable { mutableStateOf<Uri?>(null) }
+        var b by rememberSaveable { mutableStateOf<Uri?>(null) }
+        var nameA by rememberSaveable { mutableStateOf("") }
+        var nameB by rememberSaveable { mutableStateOf("") }
+        var ga by rememberSaveable { mutableFloatStateOf(0.8f) }
+        var gb by rememberSaveable { mutableFloatStateOf(0.8f) }
+        var delay by rememberSaveable { mutableFloatStateOf(0f) }
+        var speed by rememberSaveable { mutableFloatStateOf(1f) }
         var ready by remember { mutableStateOf(false) }
         var busy by remember { mutableStateOf(false) }
         var stage by remember { mutableStateOf("") }
         var message by remember { mutableStateOf<String?>(null) }
         val scope = rememberCoroutineScope()
         val out = remember { File(cacheDir, "omo-mix-" + UUID.randomUUID() + ".wav") }
+        var job by remember { mutableStateOf<Job?>(null) }
         fun reset() { stopPreview(); ready = false; message = null; playbackError = null; out.delete() }
-        DisposableEffect(Unit) { onDispose { stopPreview(); out.delete() } }
+        DisposableEffect(Unit) { onDispose { job?.cancel(); stopPreview(); out.delete() } }
         val pickA = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null) { reset(); a = uri; nameA = name(uri) }
+            if (uri != null) {
+                try { contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: SecurityException) { }
+                reset(); a = uri; nameA = name(uri)
+            }
         }
         val pickB = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null) { reset(); b = uri; nameB = name(uri) }
+            if (uri != null) {
+                try { contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: SecurityException) { }
+                reset(); b = uri; nameB = name(uri)
+            }
         }
         val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/wav")) { uri ->
             if (uri != null && ready) {
                 busy = true; stage = tr("Saving","Сохранение")
-                scope.launch {
+                job = scope.launch {
                     try {
                         withContext(Dispatchers.IO) {
                             val output = contentResolver.openOutputStream(uri, "wt") ?: error("Cannot open destination")
@@ -379,15 +387,15 @@ class OmoMixActivity : ComponentActivity() {
                         Slider(speed, { reset(); speed = it }, valueRange = 0.75f..1.25f, enabled = !busy)
                     }
                 }
-                Text(tr("Stereo WAV · 44.1 kHz · max 10 min per track. No automatic stem separation or beat sync yet.",
-                    "Стерео WAV · 44,1 кГц · до 10 минут на трек. Автоотделения вокала и синхронизации битов пока нет."),
+                Text(tr("Stereo WAV · 44.1 kHz · max 10 min per track. No stem separation yet; Auto Mix aligns detected beats and adjusts pitch with speed.",
+                    "Стерео WAV · 44,1 кГц · до 10 минут на трек. Отделения вокала пока нет; автомикс синхронизирует биты, изменяя высоту вместе со скоростью."),
                     style = MaterialTheme.typography.bodySmall)
                 Button(enabled = a != null && b != null && !busy, modifier = Modifier.fillMaxWidth(), onClick = {
                     val first = a ?: return@Button
                     val second = b ?: return@Button
                     reset(); busy = true; stage = "1/3"
                     val settings = listOf(ga,gb,delay,speed)
-                    scope.launch {
+                    job = scope.launch {
                         try {
                             withContext(Dispatchers.IO) {
                                 LocalMix.render(this@OmoMixActivity, first, second, out, settings[0], settings[1], settings[2], settings[3]) { stage = it }
@@ -398,9 +406,42 @@ class OmoMixActivity : ComponentActivity() {
                         finally { busy = false }
                     }
                 }) { Text(tr("Create mix","Создать микс")) }
+                FilledTonalButton(
+                    enabled = a != null && b != null && !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        val first = a ?: return@FilledTonalButton
+                        val second = b ?: return@FilledTonalButton
+                        reset(); busy = true; stage = tr("Analyzing beats", "Анализ ритма")
+                        job = scope.launch {
+                            try {
+                                val auto = withContext(Dispatchers.IO) {
+                                    LocalMix.renderAuto(this@OmoMixActivity, first, second, out) { stage = it }
+                                }
+                                ga = auto.volumeA.toFloat()
+                                gb = auto.volumeB.toFloat()
+                                delay = auto.offsetSecondsB.toFloat()
+                                speed = auto.speedB.toFloat()
+                                ready = true
+                                message = tr("Auto Mix ready — adjust and listen", "Автомикс готов — можно подправить и прослушать")
+                            } catch (e: CancellationException) {
+                                out.delete()
+                                throw e
+                            } catch (e: Exception) {
+                                out.delete()
+                                message = e.localizedMessage ?: tr("Beat detection failed", "Не удалось определить ритм")
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    }
+                ) { Text(tr("Auto Mix · beat sync", "Автомикс · синхронизация ритма")) }
                 if (busy) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     Text(tr("Processing: ","Обработка: ") + stage)
+                    TextButton(onClick = { job?.cancel() }) {
+                        Text(tr("Cancel processing", "Отменить обработку"))
+                    }
                 }
                 if (ready) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilledTonalButton(enabled = !busy, onClick = { if (playing) stopPreview() else play(out) }) {
