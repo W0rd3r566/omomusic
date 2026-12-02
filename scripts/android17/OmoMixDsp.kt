@@ -213,9 +213,13 @@ internal object OmoMixDsp {
         val frameA = fileA.length() / (channelsA * 2)
         val frameB = fileB.length() / (channelsB * 2)
         val shift = offsetSecondsB * SAMPLE_RATE
+        // Zero on the timeline is the earlier of the two sources. Negative B offsets
+        // delay A instead of silently truncating the beginning of B.
+        val startA = max(0.0, -shift)
+        val startB = max(0.0, shift)
         val total = ceil(max(
-            frameA.toDouble() * SAMPLE_RATE / rateA,
-            shift + frameB.toDouble() * SAMPLE_RATE / rateB / speedB
+            startA + frameA.toDouble() * SAMPLE_RATE / rateA,
+            startB + frameB.toDouble() * SAMPLE_RATE / rateB / speedB
         )).toLong()
         require(total in 1..(SAMPLE_RATE * 60L * 20L))
         var complete = false
@@ -232,8 +236,8 @@ internal object OmoMixDsp {
                             val batch = min(blockFrames.toLong(), total - position).toInt()
                             for (i in 0 until batch) {
                                 val frame = position + i
-                                val x = frame.toDouble() * rateA / SAMPLE_RATE
-                                val y = (frame - shift) * rateB / SAMPLE_RATE * speedB
+                                val x = (frame - startA) * rateA / SAMPLE_RATE
+                                val y = (frame - startB) * rateB / SAMPLE_RATE * speedB
                                 val fadeA = fade(x, a.frames, rateA)
                                 val fadeB = fade(y, b.frames, rateB)
                                 for (ch in 0..1) {
