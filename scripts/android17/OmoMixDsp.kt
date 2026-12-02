@@ -152,6 +152,111 @@ internal object OmoMixDsp {
         return mixed.coerceIn(-32768.0, 32767.0).roundToInt()
     }
 
+    /** A bounded source reader; only 16 KB of PCM is retained for each track. */
+    private class PcmReader(private val file: File, private val channels: Int) : java.io.Closeable {
+        private val raf = java.io.RandomAccessFile(file, "r")
+        private val cache = ByteArray(16 * 1024)
+        private var cachedFrom = -1L
+        private var cachedBytes = 0
+        val frames: Long = file.length() / (channels * 2)
+        init { require(file.length() % (channels * 2) == 0L && frames > 0) }
+
+        private fun atFrame(frame: Long, ch: Int): Double {
+            if (frame < 0 || frame >= frames) return 0.0
+            val offset = (frame * channels + min(ch, channels - 1)) * 2L
+            if (offset < cachedFrom || offset + 2 > cachedFrom + cachedBytes) {
+                cachedFrom = offset / cache.size * cache.size
+                raf.seek(cachedFrom)
+                cachedBytes = min(cache.size.toLong(), file.length() - cachedFrom).toInt()
+                raf.readFully(cache, 0, cachedBytes)
+            }
+            val i = (offset - cachedFrom).toInt()
+            return ((cache[i].toInt() and 255) or (cache[i + 1].toInt() shl 8)).toShort().toDouble()
+        }
+
+        /** Cubic interpolation with bounded overshoot to protect PCM peaks. */
+        fun sample(position: Double, ch: Int): Double {
+            if (position < 0.0 || position >= frames) return 0.0
+            val base = position.toLong()
+            val t = position - base
+            val p0 = atFrame(base - 1, ch)
+            val p1 = atFrame(base, ch)
+            val p2 = atFrame(base + 1, ch)
+            val p3 = atFrame(base + 2, ch)
+            val interpolated = p1 + 0.5 * t * (p2 - p0 +
+                t * (2 * p0 - 5 * p1 + 4 * p2 - p3 +
+                t * (3 * (p1 - p2) + p3 - p0)))
+            return interpolated.coerceIn(min(p1, p2), max(p1, p2))
+        }
+        override fun close() = raf.close()
+    }
+
+    /**
+     * Portable streaming file renderer. Writes 4096 interleaved stereo frames per block
+     * so memory use does not depend on song duration. No Android classes or network.
+     * B's speed currently changes pitch (a separate high-quality time stretch is future work).
+     */
+    fun renderDecoded(
+        fileA: File, rateA: Int, channelsA: Int,
+        fileB: File, rateB: Int, channelsB: Int,
+        output: File, gainA: Double, gainB: Double,
+        offsetSecondsB: Double, speedB: Double,
+        checkCancelled: () -> Unit = {}
+    ) {
+        require(rateA in 8_000..192_000 && rateB in 8_000..192_000)
+        require(channelsA in 1..2 && channelsB in 1..2)
+        require(gainA in 0.0..1.0 && gainB in 0.0..1.0)
+        require(speedB in 0.75..1.25 && offsetSecondsB in -10.0..10.0)
+        require(output.absolutePath != fileA.absolutePath && output.absolutePath != fileB.absolutePath)
+        val frameA = fileA.length() / (channelsA * 2)
+        val frameB = fileB.length() / (channelsB * 2)
+        val shift = offsetSecondsB * SAMPLE_RATE
+        val total = ceil(max(
+            frameA.toDouble() * SAMPLE_RATE / rateA,
+            shift + frameB.toDouble() * SAMPLE_RATE / rateB / speedB
+        )).toLong()
+        require(total in 1..(SAMPLE_RATE * 60L * 20L))
+        var complete = false
+        try {
+            PcmReader(fileA, channelsA).use { a ->
+                PcmReader(fileB, channelsB).use { b ->
+                    output.outputStream().buffered(64 * 1024).use { out ->
+                        out.write(waveHeader(total))
+                        val blockFrames = 4096
+                        val bytes = ByteArray(blockFrames * 4)
+                        var position = 0L
+                        while (position < total) {
+                            checkCancelled()
+                            val batch = min(blockFrames.toLong(), total - position).toInt()
+                            for (i in 0 until batch) {
+                                val frame = position + i
+                                val x = frame.toDouble() * rateA / SAMPLE_RATE
+                                val y = (frame - shift) * rateB / SAMPLE_RATE * speedB
+                                val fadeA = fade(x, a.frames, rateA)
+                                val fadeB = fade(y, b.frames, rateB)
+                                for (ch in 0..1) {
+                                    val value = safeSample(
+                                        a.sample(x, ch) * fadeA,
+                                        b.sample(y, ch) * fadeB,
+                                        gainA, gainB
+                                    )
+                                    val k = i * 4 + ch * 2
+                                    bytes[k] = (value and 255).toByte()
+                                    bytes[k + 1] = ((value ushr 8) and 255).toByte()
+                                }
+                            }
+                            out.write(bytes, 0, batch * 4)
+                            position += batch
+                        }
+                    }
+                }
+            }
+            complete = true
+        } finally {
+            if (!complete) output.delete()
+        }
+    }
+
     /** WAVE PCM16 RIFF header. Throws rather than emitting malformed >4 GiB WAV. */
     fun waveHeader(frames: Long, rate: Int = SAMPLE_RATE, channels: Int = CHANNELS): ByteArray {
         require(frames >= 0 && rate in 8_000..192_000 && channels in 1..2)
