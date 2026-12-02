@@ -57,6 +57,7 @@ fun OmoHero(navController: NavController) {
         stringResource(R.string.login)
     }
     val searchHeight = ButtonDefaults.MediumContainerHeight
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -109,6 +110,11 @@ fun OmoHero(navController: NavController) {
                 Spacer(Modifier.width(12.dp))
                 Text(stringResource(R.string.search), style = MaterialTheme.typography.titleMedium)
             }
+            FilledTonalButton(
+                onClick = { context.startActivity(android.content.Intent(context, OmoMixActivity::class.java)) },
+                modifier = Modifier.fillMaxWidth(),
+                shapes = ButtonDefaults.shapes(),
+            ) { Text("Omo Mix") }
         }
     }
 }

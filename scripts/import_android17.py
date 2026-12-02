@@ -58,8 +58,8 @@ def main():
         app = DEST / "app/build.gradle.kts"
         replace(app, 'applicationId = "dev.skye.intertune"',
                 'applicationId = "dev.w0rd3r.omomusic"')
-        replace(app, 'versionName = "0.12.11"', 'versionName = "0.2.8"')
-        replace(app, 'versionCode = 103', 'versionCode = 10')
+        replace(app, 'versionName = "0.12.11"', 'versionName = "0.3.0"')
+        replace(app, 'versionCode = 103', 'versionCode = 11')
         replace(app, 'var outputFileName = "InterTune-', 'var outputFileName = "omoMusic-')
         replace(DEST / "app/src/main/res/values/app_name.xml",
                 'name="app_name">InterTune<', 'name="app_name">Omo music<')
@@ -99,6 +99,13 @@ def main():
         new_hero.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / "scripts/android17/OmoHero.kt", new_hero)
         shutil.copy2(ROOT / "scripts/android17/OmoVideo.kt", new_hero.parent / "OmoVideo.kt")
+        shutil.copy2(ROOT / "scripts/android17/OmoMixActivity.kt", new_hero.parent / "OmoMixActivity.kt")
+        shutil.copy2(ROOT / "scripts/android17/OmoMixDsp.kt", new_hero.parent / "OmoMixDsp.kt")
+        test_dest = DEST / "app/src/test/java/com/dd3boh/outertune/ui/omo/OmoMixDspTest.kt"
+        test_dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / "scripts/android17/OmoMixDspTest.kt", test_dest)
+        replace(manifest, "</application>",
+                '    <activity android:name="com.dd3boh.outertune.ui.omo.OmoMixActivity" android:exported="false" />\n    </application>')
         player = DEST / ui_root / "player/Player.kt"
         replace(player, "import com.dd3boh.outertune.playback.PlayerConnection\n",
                 "import com.dd3boh.outertune.playback.PlayerConnection\n"
@@ -484,7 +491,7 @@ internal data class OmoChannelsBody(
             "Licensing: GPL-3.0.\n", encoding="utf-8"
         )
         (DEST / "README.md").write_text(
-            "# Omo music 0.2.2\n\n"
+            "# Omo music 0.3.0\n\n"
             "A native Kotlin / Jetpack Compose Android client with YouTube Music "
             "search, streaming, library and background playback provided by "
             "InterTune v0.12.11.\n\n"

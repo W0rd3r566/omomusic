@@ -48,6 +48,18 @@ jobs:
           if [ ! -d client-next ]; then python3 scripts/import_android17.py; fi
           test -f client-next/app/build.gradle.kts
           test -f client-next/innertube/build.gradle.kts
+      - name: Test Omo Mix DSP
+        working-directory: client-next
+        run: |
+          ./gradlew :app:testCoreDebugUnitTest --tests com.dd3boh.outertune.ui.omo.OmoMixDspTest --no-daemon --max-workers=2 --stacktrace
+      - name: Upload DSP test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: omo-mix-dsp-junit
+          path: client-next/app/build/test-results/testCoreDebugUnitTest/*.xml
+          if-no-files-found: warn
+          retention-days: 14
       - name: Compile omo Music debug
         if: env.OMO_SIGNED_RELEASE != 'true'
         working-directory: client-next
