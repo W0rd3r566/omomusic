@@ -40,7 +40,7 @@ internal object OmoMixDsp {
      * PCM16 little-endian mono/stereo input is consumed sequentially, not cached in RAM.
      * All arrays hold at most one double per 10 ms of audio.
      */
-    fun estimateBeats(pcm: File, rate: Int, channels: Int): BeatGrid? {
+    fun estimateBeats(pcm: File, rate: Int, channels: Int, checkCancellation: () -> Unit = {}): BeatGrid? {
         require(rate in 8_000..192_000 && channels in 1..2)
         val windowFrames = max(80, (rate * WINDOW_MS / 1000))
         val bytesPerFrame = channels * 2
@@ -71,6 +71,7 @@ internal object OmoMixDsp {
                     squares += v * v
                 }
                 energy.add(sqrt(squares / frames))
+                if (energy.size % 128 == 0) checkCancellation()
                 if (size < buf.size) break
             }
         }
@@ -92,6 +93,7 @@ internal object OmoMixDsp {
         var bestLag = 0
         var bestScore = 0.0
         for (lag in minLag..maxLag) {
+            checkCancellation()
             var dot = 0.0
             var powerA = 0.0
             var powerB = 0.0
