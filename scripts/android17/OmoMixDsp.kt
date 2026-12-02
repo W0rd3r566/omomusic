@@ -62,13 +62,14 @@ internal object OmoMixDsp {
                 for (i in 0 until frames) {
                     val k = i * bytesPerFrame
                     val left = (buf[k].toInt() and 255) or (buf[k + 1].toInt() shl 8)
-                    var sample = left.toShort().toDouble()
+                    val leftNorm = left.toShort().toDouble() / 32768.0
+                    var power = leftNorm * leftNorm
                     if (channels == 2) {
                         val right = (buf[k + 2].toInt() and 255) or (buf[k + 3].toInt() shl 8)
-                        sample = (sample + right.toShort().toDouble()) * 0.5
+                        val rightNorm = right.toShort().toDouble() / 32768.0
+                        power = 0.5 * (power + rightNorm * rightNorm)
                     }
-                    val v = sample / 32768.0
-                    squares += v * v
+                    squares += power
                 }
                 energy.add(sqrt(squares / frames))
                 if (energy.size % 128 == 0) checkCancellation()
@@ -179,8 +180,9 @@ internal object OmoMixDsp {
             if (position < 0.0 || position >= frames) return 0.0
             val base = position.toLong()
             val t = position - base
-            val p0 = atFrame(base - 1, ch)
             val p1 = atFrame(base, ch)
+            if (t == 0.0) return p1 // most standard 44.1k sources bypass interpolation
+            val p0 = atFrame(base - 1, ch)
             val p2 = atFrame(base + 1, ch)
             val p3 = atFrame(base + 2, ch)
             val interpolated = p1 + 0.5 * t * (p2 - p0 +
