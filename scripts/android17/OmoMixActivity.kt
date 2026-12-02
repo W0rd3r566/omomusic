@@ -55,6 +55,39 @@ private object LocalMix {
             val format = ex.getTrackFormat(index)
             if (format.containsKey(MediaFormat.KEY_DURATION))
                 require(format.getLong(MediaFormat.KEY_DURATION) <= LIMIT * 1_000_000L) { "Maximum 10 minutes per track" }
+            // Uncompressed WAV is reported as audio/raw on many Android devices.
+            // There is no need to create a MediaCodec for already-decoded PCM16.
+            if (format.getString(MediaFormat.KEY_MIME) == "audio/raw") {
+                val r = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                val c = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                val encoding = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING))
+                    format.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                    else AudioFormat.ENCODING_PCM_16BIT
+                require(r in 8000..96000 && c in 1..2 && encoding == AudioFormat.ENCODING_PCM_16BIT) {
+                    "Unsupported raw PCM encoding (only mono/stereo 16-bit)"
+                }
+                val buffer = java.nio.ByteBuffer.allocateDirect(65536)
+                val chunk = ByteArray(65536)
+                var total = 0L
+                target.outputStream().buffered(65536).use { out ->
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        buffer.clear()
+                        val size = ex.readSampleData(buffer, 0)
+                        if (size < 0) break
+                        require(size % (c * 2) == 0) { "Invalid PCM frame alignment" }
+                        total += size
+                        require(total <= LIMIT * r * c * 2) { "Maximum 10 minutes per track" }
+                        buffer.position(0)
+                        buffer.limit(size)
+                        buffer.get(chunk, 0, size)
+                        out.write(chunk, 0, size)
+                        if (!ex.advance()) break
+                    }
+                }
+                require(total > 0) { "Empty PCM file" }
+                return Pcm(target, r, c)
+            }
             format.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
             val d = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME) ?: error("No MIME"))
             codec = d
