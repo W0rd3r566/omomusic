@@ -149,6 +149,35 @@ class OmoMixDspTest {
         }
     }
 
+    @Test fun negativeOffsetDoesNotCutOffStartOfEarlierTrack() {
+        val a = File.createTempFile("omo-offset-a-", ".pcm")
+        val b = File.createTempFile("omo-offset-b-", ".pcm")
+        val output = File.createTempFile("omo-offset-", ".wav")
+        try {
+            fun write(file: File, amplitude: Int) {
+                file.outputStream().buffered().use { out ->
+                    repeat(44_100) {
+                        out.write(amplitude and 255)
+                        out.write((amplitude shr 8) and 255)
+                    }
+                }
+            }
+            write(a, 10_000)
+            write(b, -8_000)
+            OmoMixDsp.renderDecoded(
+                a, 44_100, 1, b, 44_100, 1,
+                output, 1.0, 1.0, -0.1, 1.0
+            )
+            // B begins immediately. A enters 100 ms later; nothing is cropped.
+            assertEquals(44L + 48_510L * 4, output.length())
+            java.io.RandomAccessFile(output, "r").use { wav ->
+                wav.seek(44L + 2205L * 4)
+                val left = (wav.readUnsignedByte() or (wav.readUnsignedByte() shl 8)).toShort().toInt()
+                assertEquals(-4000, left)
+            }
+        } finally { a.delete(); b.delete(); output.delete() }
+    }
+
     @Test fun cancellationDeletesPartialOutput() {
         val a = pulseTrack(120, durationSeconds = 3)
         val b = pulseTrack(120, durationSeconds = 3)
