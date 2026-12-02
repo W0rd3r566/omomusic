@@ -58,8 +58,8 @@ def main():
         app = DEST / "app/build.gradle.kts"
         replace(app, 'applicationId = "dev.skye.intertune"',
                 'applicationId = "dev.w0rd3r.omomusic"')
-        replace(app, 'versionName = "0.12.11"', 'versionName = "0.2.8"')
-        replace(app, 'versionCode = 103', 'versionCode = 10')
+        replace(app, 'versionName = "0.12.11"', 'versionName = "0.3.0"')
+        replace(app, 'versionCode = 103', 'versionCode = 11')
         replace(app, 'var outputFileName = "InterTune-', 'var outputFileName = "omoMusic-')
         replace(DEST / "app/src/main/res/values/app_name.xml",
                 'name="app_name">InterTune<', 'name="app_name">Omo music<')
@@ -491,7 +491,7 @@ internal data class OmoChannelsBody(
             "Licensing: GPL-3.0.\n", encoding="utf-8"
         )
         (DEST / "README.md").write_text(
-            "# Omo music 0.2.2\n\n"
+            "# Omo music 0.3.0\n\n"
             "A native Kotlin / Jetpack Compose Android client with YouTube Music "
             "search, streaming, library and background playback provided by "
             "InterTune v0.12.11.\n\n"
