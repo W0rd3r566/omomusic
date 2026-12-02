@@ -177,10 +177,11 @@ private object LocalMix {
         return process(ctx, a, b, dest, stage) { pa, pb ->
             stage("Analyzing beats")
             currentCoroutineContext().ensureActive()
-            val gridA = OmoMixDsp.estimateBeats(pa.file, pa.rate, pa.channels)
+            val cancellationContext = currentCoroutineContext()
+            val gridA = OmoMixDsp.estimateBeats(pa.file, pa.rate, pa.channels) { cancellationContext.ensureActive() }
                 ?: error("No reliable beat grid in track A. Use manual mixing.")
             currentCoroutineContext().ensureActive()
-            val gridB = OmoMixDsp.estimateBeats(pb.file, pb.rate, pb.channels)
+            val gridB = OmoMixDsp.estimateBeats(pb.file, pb.rate, pb.channels) { cancellationContext.ensureActive() }
                 ?: error("No reliable beat grid in track B. Use manual mixing.")
             val settings = OmoMixDsp.autoSettings(gridA, gridB)
                 ?: error("Tempos are outside the safe ±25% range. Use manual mixing.")
